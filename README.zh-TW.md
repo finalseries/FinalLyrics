@@ -70,13 +70,13 @@ curl "http://127.0.0.1:3300/api/get?track_name=Blue+Sky&artist_name=Duo&duration
 TTML 在 `ttmlLyrics` 欄位。所有路徑和參數請看 [rust-api/README.md](rust-api/README.md)（英文）。
 
 > [!WARNING]
-> **寫入功能沒有登入驗證。** 伺服器預設只有本機連得到。沒有先保護寫入路徑，請不要開放到網路上。
+> **寫入功能沒有登入驗證。** 伺服器預設只有本機連得到。要開放到網路上，請加上 `--read-only`，見 [Public server](rust-api/README.md#public-server)（英文）。
 
 ## 使用前要知道
 
 - 機器對時不完美。句尾通常有約 0.2 秒誤差，少數字可能沒有長度。
 - 歌手和段落是看文字推測的，會有錯。
-- `revision_history` 和 `dump` 會保留全部資料，包含你的檔案路徑。分享資料庫之前請先檢查。
+- `revision_history` 和 `dump` 會保留全部資料，包含你的檔案路徑。`dump --public` 會去掉路徑和歷史記錄。
 
 ## 開發
 

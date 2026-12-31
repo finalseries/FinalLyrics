@@ -27,10 +27,22 @@ pub fn initialize(path: &Path) -> std::result::Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
+/// A read-only server cannot create or upgrade the tables, so say at once when they are missing.
+pub fn check(path: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.query_row(
+        "SELECT (SELECT count(lyrics_source) FROM timing_tracks), (SELECT count(*) FROM tracks_fts)",
+        [],
+        |_| Ok(()),
+    )?;
+    Ok(())
+}
+
 pub fn dump(
     db: &Path,
     output: &Path,
     overwrite: bool,
+    public: bool,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let source = db.canonicalize()?;
     if output.try_exists()? {
@@ -53,6 +65,18 @@ pub fn dump(
         "VACUUM INTO ?1",
         [tmp.to_str().ok_or("output path is not UTF-8")?],
     )?;
+    if public {
+        let copy = Connection::open(&tmp)?;
+        // VACUUM again: deleted rows otherwise stay readable in the file's free pages.
+        copy.execute_batch(
+            "UPDATE tracks SET audio_path=NULL, audio_mtime_ns=NULL, audio_size_bytes=NULL,
+                 sidecar_ttml_path=NULL;
+             DELETE FROM pipeline_jobs;
+             DELETE FROM revision_history;
+             VACUUM;",
+        )?;
+        copy.close().map_err(|(_, err)| err)?;
+    }
     if overwrite {
         tmp.persist(output)?;
     } else {

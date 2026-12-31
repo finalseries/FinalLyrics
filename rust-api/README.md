@@ -82,7 +82,20 @@ Translations and romanizations (`roman`) map line IDs to strings. Ruby maps
 line IDs to arrays such as `[{"base":"青","ruby":"あお"}]`. The default
 `human` source sets the lock. Automated updates to locked or human entries
 return 409. The server trusts the submitted source and has no authentication.
-Keep it on a trusted network or protect both write routes at a reverse proxy.
+Keep it on a trusted network, or serve with `--read-only` as described below.
+
+## Public server
+
+```sh
+cargo run --locked --release -- dump --public --db ../data/lyrics.db --output ../data/public.sqlite
+cargo run --locked --release -- serve --read-only --db ../data/public.sqlite --bind 0.0.0.0:3300
+```
+
+`--read-only`, or `FINALLYRICS_READ_ONLY=true`, leaves out both write routes and
+opens the file read-only. It creates no tables, so the database must exist.
+Give it a file made by `dump`: that one needs no WAL, and so no writable directory.
+Making the file and its directory read-only for the server's user is a second
+lock: a server started without the setting then stops instead of accepting writes.
 
 ## Export a SQLite snapshot
 
@@ -94,7 +107,9 @@ cargo run --locked --release -- dump --db ../data/lyrics.db --output ../data/com
 An existing output requires `--overwrite`. The CLI writes a temporary file
 in the output directory and replaces the destination only after success.
 The export contains **all tables and columns**, including local paths and job
-records. Review those fields before sharing a database publicly.
+records. Add `--public` to leave out local paths, file sizes and dates, job
+records and replaced versions. Titles, lyrics and overlays stay, so check your
+rights to them before sharing.
 
 ## Docker
 

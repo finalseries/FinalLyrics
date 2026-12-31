@@ -70,13 +70,13 @@ curl "http://127.0.0.1:3300/api/get?track_name=Blue+Sky&artist_name=Duo&duration
 The TTML is in `ttmlLyrics`. All routes and options are in [rust-api/README.md](rust-api/README.md).
 
 > [!WARNING]
-> **The write routes have no login.** The server listens on this computer only by default. Do not open it to a network without protecting those routes.
+> **The write routes have no login.** The server listens on this computer only by default. To open it to a network, add `--read-only`; see [Public server](rust-api/README.md#public-server).
 
 ## Good to know
 
 - Machine timing is not perfect. Line ends are typically off by about 0.2 seconds, and some words can still get no length.
 - Singers and song sections are guessed from the text, so some are wrong.
-- `revision_history` and `dump` keep everything, including the paths of your files. Review a database before you share it.
+- `revision_history` and `dump` keep everything, including the paths of your files. `dump --public` leaves out the paths and the history.
 
 ## Development
 

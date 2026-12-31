@@ -258,6 +258,103 @@ fn dump_is_standalone_and_requires_explicit_overwrite() {
     );
 }
 
+#[test]
+fn public_dump_leaves_private_data_out() {
+    let f = Fixture::new();
+    // Long enough that leftovers would be found in the file even if the rows are gone.
+    let secret = "/home/someone/private-folder/".repeat(200);
+    f.db.execute(
+        "UPDATE tracks SET audio_path=?1,audio_mtime_ns=5,audio_size_bytes=6,sidecar_ttml_path=?1 WHERE id=1",
+        [&secret],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO pipeline_jobs(track_id,stage,error_msg) VALUES(1,'fetch_seed',?1)",
+        [&secret],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE language_overlays SET lines_map_json=json_object('L1',?1) WHERE lang_code='en'",
+        [&secret],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE language_overlays SET lines_map_json='{\"L1\":\"shown\"}' WHERE lang_code='en'",
+        [],
+    )
+    .unwrap();
+    let out = f.dir.path().join("public.sqlite");
+    let done = Command::new(env!("CARGO_BIN_EXE_finallyrics-server"))
+        .args(["dump", "--public", "--db"])
+        .arg(f.dir.path().join("data/library.db"))
+        .arg("--output")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+    let bytes = std::fs::read(&out).unwrap();
+    assert!(!bytes.windows(14).any(|w| w == b"private-folder"));
+    let copy = Connection::open(&out).unwrap();
+    let left: (i64, i64, i64, i64, String) = copy
+        .query_row(
+            "SELECT (SELECT count(*) FROM tracks),
+                    (SELECT count(*) FROM tracks WHERE coalesce(audio_path,audio_mtime_ns,audio_size_bytes,sidecar_ttml_path) IS NOT NULL),
+                    (SELECT count(*) FROM pipeline_jobs)+(SELECT count(*) FROM revision_history),
+                    (SELECT count(*) FROM language_overlays),
+                    (SELECT lines_map_json FROM language_overlays WHERE lang_code='en')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(left, (4, 0, 0, 4, r#"{"L1":"shown"}"#.into()));
+    // The library itself keeps everything.
+    let kept: i64 =
+        f.db.query_row(
+            "SELECT count(*) FROM tracks WHERE audio_path IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 1);
+}
+
+#[tokio::test]
+async fn read_only_answers_lookups_and_refuses_writes() {
+    let mut f = Fixture::new();
+    let out = f.dir.path().join("public.sqlite");
+    finallyrics_server::dump(&f.dir.path().join("data/library.db"), &out, false, true).unwrap();
+    let before = std::fs::read(&out).unwrap();
+    f.router = finallyrics_server::read_only_app(out.clone()).unwrap();
+    assert_eq!(f.get("/api/health").await, json!({"status":"ok"}));
+    assert_eq!(f.get("/api/stats").await["total_tracks"], 4);
+    assert_eq!(f.get("/api/get/1").await["id"], 1);
+    assert_eq!(f.get("/api/search?q=light").await[0]["id"], 1);
+    f.request(
+        "/api/lyrics?track_name=Blue+Sky&artist_name=nobody",
+        "*/*",
+        None,
+        404,
+    )
+    .await;
+    for path in ["/api/tracks/1/overlays", "/api/overlays/1"] {
+        let write = axum::http::Request::post(path)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                r#"{"lang_code":"en","overlay_type":"translation","lines_map":{"L1":"x"}}"#,
+            ))
+            .unwrap();
+        let answer = tower::ServiceExt::oneshot(f.router.clone(), write)
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 404, "{path}");
+    }
+    assert_eq!(std::fs::read(&out).unwrap(), before);
+    // Nothing is created for a path that is wrong.
+    let missing = f.dir.path().join("missing.db");
+    assert!(finallyrics_server::read_only_app(missing.clone()).is_err());
+    assert!(!missing.exists());
+}
+
 #[tokio::test]
 async fn older_database_gains_lyrics_source_and_history() {
     let dir = tempfile::tempdir().unwrap();
@@ -268,8 +365,12 @@ async fn older_database_gains_lyrics_source_and_history() {
         .collect::<Vec<_>>()
         .join("\n");
     let db = Connection::open(&path).unwrap();
-    db.execute_batch(&old[..old.find("CREATE TABLE IF NOT EXISTS revision_history").unwrap()])
-        .unwrap();
+    db.execute_batch(
+        &old[..old
+            .find("CREATE TABLE IF NOT EXISTS revision_history")
+            .unwrap()],
+    )
+    .unwrap();
     // Opening twice also proves the upgrade is not repeated.
     drop(finallyrics_server::app(path.clone()).unwrap());
     drop(finallyrics_server::app(path).unwrap());

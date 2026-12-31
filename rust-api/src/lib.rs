@@ -91,6 +91,7 @@ impl IntoResponse for Error {
 #[derive(Clone)]
 struct Database {
     path: PathBuf,
+    access: OpenFlags,
     slots: Arc<Semaphore>,
 }
 
@@ -104,8 +105,7 @@ impl Database {
         let permit = self.slots.acquire_owned().await.map_err(Error::internal)?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let mut conn =
-                Connection::open_with_flags(self.path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            let mut conn = Connection::open_with_flags(self.path, self.access)?;
             conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;")?;
             let tx = conn.transaction()?;
             let result = f(&tx)?;
@@ -119,11 +119,26 @@ impl Database {
 
 pub fn app(path: PathBuf) -> std::result::Result<Router, Box<dyn std::error::Error>> {
     db::initialize(&path)?;
+    let writes = Router::new()
+        .route("/api/tracks/{id}/overlays", post(save))
+        .route("/api/overlays/{id}", post(save));
+    Ok(serve(path, OpenFlags::SQLITE_OPEN_READ_WRITE, writes))
+}
+
+/// For a server that strangers can reach. The write routes do not exist here,
+/// and SQLite itself refuses to change the file.
+pub fn read_only_app(path: PathBuf) -> std::result::Result<Router, Box<dyn std::error::Error>> {
+    db::check(&path)?;
+    Ok(serve(path, OpenFlags::SQLITE_OPEN_READ_ONLY, Router::new()))
+}
+
+fn serve(path: PathBuf, access: OpenFlags, writes: Router<Database>) -> Router {
     let state = Database {
         path,
+        access,
         slots: Arc::new(Semaphore::new(16)),
     };
-    Ok(Router::new()
+    Router::new()
         .route("/api/health", get(async || Json(json!({"status":"ok"}))))
         .route("/api/stats", get(stats))
         .route("/api/get", get(get_track))
@@ -131,8 +146,7 @@ pub fn app(path: PathBuf) -> std::result::Result<Router, Box<dyn std::error::Err
         .route("/api/get-by-id", get(get_track))
         .route("/api/lyrics", get(lyrics))
         .route("/api/search", get(search))
-        .route("/api/tracks/{id}/overlays", post(save))
-        .route("/api/overlays/{id}", post(save))
+        .merge(writes)
         .with_state(state)
         .layer(
             CorsLayer::new()
@@ -140,7 +154,7 @@ pub fn app(path: PathBuf) -> std::result::Result<Router, Box<dyn std::error::Err
                 .allow_methods([Method::GET]),
         )
         .layer(CompressionLayer::new().gzip(true))
-        .layer(TraceLayer::new_for_http()))
+        .layer(TraceLayer::new_for_http())
 }
 
 async fn stats(State(db): State<Database>) -> Result<Response> {
